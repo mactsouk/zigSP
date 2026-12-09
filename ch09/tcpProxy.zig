@@ -33,9 +33,13 @@ fn handleSession(
     defer remote.close(io);
 
     // Run both directions concurrently and wait for both to finish.
-    var task_c2r = io.async(transferOneWay, .{ io, client, remote });
+    // io.concurrent() is required here: io.async() is allowed to run the
+    // function inline when no worker is available, and an inline
+    // client->remote copy blocks until the client closes, which never
+    // happens because the reply direction has not been started yet.
+    var task_c2r = try io.concurrent(transferOneWay, .{ io, client, remote });
     defer task_c2r.cancel(io);
-    var task_r2c = io.async(transferOneWay, .{ io, remote, client });
+    var task_r2c = try io.concurrent(transferOneWay, .{ io, remote, client });
     defer task_r2c.cancel(io);
 
     task_c2r.await(io);

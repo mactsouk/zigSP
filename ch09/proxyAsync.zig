@@ -20,7 +20,7 @@ fn transferOneWay(io: Io, src: Io.net.Stream, dst: Io.net.Stream) void {
     dst.shutdown(io, .send) catch {};
 }
 
-// handleClient must return void because Io.Group.async requires
+// handleClient must return void because Io.Group.concurrent requires
 // it. All errors are therefore handled locally and logged
 // rather than propagated.
 fn handleClient(
@@ -43,9 +43,31 @@ fn handleClient(
     defer remote.close(io);
 
     // Run both directions concurrently and wait for both to finish.
-    var task_c2r = io.async(transferOneWay, .{ io, client, remote });
+    // io.concurrent() is required here: io.async() is allowed to run the
+    // function inline when no worker is available, and an inline
+    // client->remote copy blocks until the client closes, which never
+    // happens because the reply direction has not been started yet.
+    var task_c2r = io.concurrent(
+        transferOneWay,
+        .{ io, client, remote },
+    ) catch |err| {
+        std.debug.print(
+            "[error] cannot start relay: {s}\n",
+            .{@errorName(err)},
+        );
+        return;
+    };
     defer task_c2r.cancel(io);
-    var task_r2c = io.async(transferOneWay, .{ io, remote, client });
+    var task_r2c = io.concurrent(
+        transferOneWay,
+        .{ io, remote, client },
+    ) catch |err| {
+        std.debug.print(
+            "[error] cannot start relay: {s}\n",
+            .{@errorName(err)},
+        );
+        return;
+    };
     defer task_r2c.cancel(io);
 
     task_c2r.await(io);
@@ -69,12 +91,20 @@ fn acceptLoop(io: Io, local_addr: Io.net.IpAddress, remote_addr: Io.net.IpAddres
             );
             continue;
         };
-        // Fire-and-forget the session handler
-        group.async(
+        // Fire-and-forget the session handler. group.concurrent() guarantees
+        // that the session gets its own unit of concurrency; group.async()
+        // may run it inline, which would stall the accept loop.
+        group.concurrent(
             io,
             handleClient,
             .{ io, client, remote_addr },
-        );
+        ) catch |err| {
+            std.debug.print(
+                "[error] cannot start session: {s}\n",
+                .{@errorName(err)},
+            );
+            client.close(io);
+        };
     }
 }
 

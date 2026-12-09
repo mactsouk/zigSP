@@ -69,7 +69,10 @@ fn runEchoServer(io: Io, port: u16, latency_ms: i64) !void {
     defer group.cancel(io);
     while (true) {
         const client = try server.accept(io);
-        group.async(io, echoSession, .{ io, client, latency_ms });
+        // concurrent() rather than async(): async() may run the session
+        // inline, which would serialise the backend and distort the results.
+        group.concurrent(io, echoSession, .{ io, client, latency_ms }) catch
+            client.close(io);
     }
 }
 
@@ -153,7 +156,11 @@ fn runBench(
     var group: Io.Group = .init;
     defer group.cancel(io);
     for (0..num_conns) |_| {
-        group.async(io, benchConn, .{ io, proxy_addr, payload, &results });
+        // concurrent() rather than async(): every connection must really be
+        // in flight at the same time for the measurement to mean anything.
+        group.concurrent(io, benchConn, .{ io, proxy_addr, payload, &results }) catch {
+            _ = results.failed.fetchAdd(1, .monotonic);
+        };
     }
     try group.await(io);
 
