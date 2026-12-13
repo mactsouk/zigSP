@@ -2,7 +2,8 @@ const std = @import("std");
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    const allocator = init.arena.allocator();
+    // init.arena is released when the program ends, so it is only used for
+    // the command line arguments. printTree() creates its own arenas.
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var show_all = false;
@@ -42,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
 
     try stdout.print("{s}\n", .{start_path});
     try printTree(
-        allocator,
+        std.heap.page_allocator,
         io,
         root_dir,
         0,
@@ -61,7 +62,7 @@ const DirEntry = struct {
 };
 
 fn printTree(
-    allocator: std.mem.Allocator,
+    backing_allocator: std.mem.Allocator,
     io: std.Io,
     dir: std.Io.Dir,
     depth: usize,
@@ -73,6 +74,13 @@ fn printTree(
     if (max_depth) |limit| {
         if (depth >= limit) return;
     }
+
+    // Each directory has its own arena, which is released as soon as the
+    // directory has been printed. At any moment, only the directories
+    // between the root and the current one are kept in memory.
+    var arena: std.heap.ArenaAllocator = .init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var entries: std.ArrayListUnmanaged(DirEntry) = .empty;
     var it = dir.iterate();
@@ -146,7 +154,7 @@ fn printTree(
                 var sub_dir_mut = sub_dir;
                 defer sub_dir_mut.close(io);
                 try printTree(
-                    allocator,
+                    backing_allocator,
                     io,
                     sub_dir_mut,
                     depth + 1,
