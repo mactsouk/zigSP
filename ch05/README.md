@@ -69,7 +69,7 @@ needed until the program ends.
 ### The results
 
 Listing `/System/Library` on a macOS machine (468,827 lines of output, median
-of five runs):
+of five runs of the compiled executable):
 
 | Version | Build mode | Peak memory | Time |
 |---|---|---|---|
@@ -90,20 +90,40 @@ zig build-exe -O ReleaseFast ztree.zig
 rm ztree
 ```
 
-### Why not `init.gpa`?
+Compile the program first and measure the executable, as shown above. Do not
+measure `zig run` on Linux, because two programs run one after the other in the
+same process:
 
-Another solution is to use `init.gpa` and free each name, link target, list
-and prefix separately. This works well in release builds, where it needs
-3.5 MB for the same directory.
+1. The Zig compiler, which builds `ztree` and needs a lot of memory.
+2. `ztree` itself, which replaces the compiler and needs a few megabytes.
 
-In Debug mode, which is what `zig run` uses by default, `init.gpa` is a
-`std.heap.SafeAllocator` that records a stack trace for every allocation. With
-several small allocations per file, the same listing took 75 seconds and
-559 MB, which is much worse than the printed version.
+`/usr/bin/time` reports a single number for the process, which is the highest
+memory usage of the two. This is the memory of the compiler, not of `ztree`.
 
-An arena groups the small allocations of a directory into a few large ones, so
-it performs well in all build modes, and there are no individual `free()`
-calls to forget.
+### What about `init.gpa`?
+
+Another solution, which was proposed in the issue, is to use `init.gpa` and
+free each name, link target, list and prefix separately. This is also a
+correct fix. In ReleaseFast mode it needs 3.5 MB for the same directory.
+
+In Debug mode, `init.gpa` is a `std.heap.SafeAllocator` that records a stack
+trace for every allocation. The cost of these stack traces depends on the
+operating system:
+
+- On Linux, Zig caches the information needed for walking the stack. The
+  memory usage stays low, as reported in the issue.
+- On macOS, Zig 0.17.1 has no such cache. It computes the same information
+  again for each stack trace and does not release the memory used for it. On an
+  Apple silicon machine, listing `/System/Library` took 75 seconds and 559 MB.
+
+The macOS numbers come from the compiled executable, not from `zig run`. They
+are a limitation of the Debug mode stack traces on that platform and not a
+problem of the `init.gpa` approach.
+
+This repository uses an arena per directory because it groups the small
+allocations of a directory into a few large ones, which performs well on both
+platforms and in all build modes. Additionally, there are no individual
+`free()` calls to forget.
 
 ### Rule of thumb
 
